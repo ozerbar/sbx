@@ -124,7 +124,7 @@ class SAC(OffPolicyAlgorithmJax):
         super()._setup_model()
 
         if isinstance(self.replay_buffer, GpuReplayBuffer) and self.n_steps != 1:
-            raise ValueError(f"GpuReplayBuffer is a 1-step buffer: use n_steps=1, got n_steps={self.n_steps}")
+            raise ValueError(f"GpuReplayBuffer does not support n-steps yet, got n_steps={self.n_steps}")
 
         if not hasattr(self, "policy") or self.policy is None:
             self.policy = self.policy_class(  # type: ignore[assignment]
