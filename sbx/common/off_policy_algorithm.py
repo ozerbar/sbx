@@ -180,6 +180,7 @@ class OffPolicyAlgorithmJax(OffPolicyAlgorithm):
         truncate_last_traj: bool = True,
     ) -> None:
         if self.replay_buffer_class is not None and issubclass(self.replay_buffer_class, GpuReplayBuffer):
+            # super().load_replay_buffer is deliberately not used because it overwrites the JAX device with a PyTorch device
             replay_buffer = load_from_pkl(path, self.verbose)
             if not isinstance(replay_buffer, GpuReplayBuffer):
                 raise TypeError("Expected a GpuReplayBuffer")
