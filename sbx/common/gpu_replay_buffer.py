@@ -135,9 +135,6 @@ class GpuReplayBuffer(ReplayBuffer):
         done: np.ndarray,
         infos: list[dict[str, Any]],
     ) -> None:
-        # # Copy to avoid modification by reference during the device transfer
-        # obs = np.array(obs, dtype=np.float32)
-        # next_obs = np.array(next_obs, dtype=np.float32)
         obs = np.asarray(obs, dtype=self.observation_space.dtype)
         next_obs = np.asarray(next_obs, dtype=self.next_observations.dtype)
         # Reshape needed for discrete observations, as numpy cannot
