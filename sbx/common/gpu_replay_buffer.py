@@ -63,7 +63,6 @@ class GpuReplayBuffer(ReplayBuffer):
 
     Observations are stored and normalized on the JAX device.
     Actions, rewards, dones and timeouts are stored as numpy arrays.
-    Only one-dimensional float32 Box observations are supported.
 
     :param buffer_size: Max number of elements in the buffer
     :param observation_space: Observation space
@@ -73,7 +72,6 @@ class GpuReplayBuffer(ReplayBuffer):
     :param optimize_memory_usage: Not supported
     :param handle_timeout_termination: Handle timeout termination (due to timelimit)
         separately and treat the task as infinite horizon task.
-    :param chunk_count: Unused argument retained for compatibility
     :param jax_backend: JAX backend used for observation storage.
         If None, use the default JAX backend.
     """
@@ -84,30 +82,18 @@ class GpuReplayBuffer(ReplayBuffer):
     def __init__(
         self,
         buffer_size: int,
-        observation_space: spaces.Box,
-        action_space: spaces.Box | spaces.Discrete,
+        observation_space: spaces.Space,
+        action_space: spaces.Space,
         device: Any = "auto",
         n_envs: int = 1,
         optimize_memory_usage: bool = False,
         handle_timeout_termination: bool = True,
-        chunk_count: int = 32,
         jax_backend: str | None = None,
-        **kwargs: Any,
     ) -> None:
-        if kwargs:
-            raise TypeError(f"GpuReplayBuffer got unexpected arguments: {sorted(kwargs)}")
         if optimize_memory_usage:
             raise NotImplementedError("GpuReplayBuffer does not support optimize_memory_usage=True")
-        if not isinstance(observation_space, spaces.Box) or len(observation_space.shape) != 1:
-            raise TypeError(f"GpuReplayBuffer requires a 1-D Box observation space, got {observation_space}")
-        if observation_space.dtype != np.float32:
-            raise TypeError(f"GpuReplayBuffer requires float32 observations, got {observation_space.dtype}")
-        if not isinstance(action_space, spaces.Box | spaces.Discrete):
-            raise TypeError(f"GpuReplayBuffer requires a Box or Discrete action space, got {action_space}")
         if int(n_envs) < 1:
             raise ValueError("n_envs must be >= 1")
-        if int(chunk_count) < 1:
-            raise ValueError("chunk_count must be >= 1")
 
         # ReplayBuffer.__init__ is deliberately not called: it allocates the whole
         # buffer in host numpy memory, while this class stores the observations
@@ -121,11 +107,10 @@ class GpuReplayBuffer(ReplayBuffer):
         # Override the PyTorch device set by BaseBuffer: storage uses a JAX device
         self._backend = jax_backend if jax_backend is not None else jax.default_backend()
         self.device = jax.devices(self._backend)[0]
-        self.observations = jnp.zeros((self.buffer_size, self.n_envs, *self.obs_shape), dtype=jnp.float32, device=self.device)
-        self.next_observations = jnp.zeros(
-            (self.buffer_size, self.n_envs, *self.obs_shape), dtype=jnp.float32, device=self.device
+        self.observations = jnp.zeros(
+            (self.buffer_size, self.n_envs, *self.obs_shape), dtype=observation_space.dtype, device=self.device
         )
-
+        self.next_observations = jnp.zeros_like(self.observations)
         self.actions = np.zeros(
             (self.buffer_size, self.n_envs, self.action_dim), dtype=self._maybe_cast_dtype(action_space.dtype)
         )
@@ -153,8 +138,13 @@ class GpuReplayBuffer(ReplayBuffer):
         # # Copy to avoid modification by reference during the device transfer
         # obs = np.array(obs, dtype=np.float32)
         # next_obs = np.array(next_obs, dtype=np.float32)
-        obs = np.asarray(obs, dtype=np.float32)
-        next_obs = np.asarray(next_obs, dtype=np.float32)
+        obs = np.asarray(obs, dtype=self.observation_space.dtype)
+        next_obs = np.asarray(next_obs, dtype=self.next_observations.dtype)
+        # Reshape needed for discrete observations, as numpy cannot
+        # broadcast (n_discrete,) to (n_discrete, 1)
+        if isinstance(self.observation_space, spaces.Discrete):
+            obs = obs.reshape((self.n_envs, *self.obs_shape))
+            next_obs = next_obs.reshape((self.n_envs, *self.obs_shape))
         if obs.shape != (self.n_envs, *self.obs_shape) or next_obs.shape != (self.n_envs, *self.obs_shape):
             raise ValueError(f"Expected obs and next_obs of shape {(self.n_envs, *self.obs_shape)}")
 
@@ -189,24 +179,8 @@ class GpuReplayBuffer(ReplayBuffer):
         obs: jax.Array,
         next_obs: jax.Array,
     ) -> tuple[jax.Array, jax.Array]:
-        # Donate the observation arrays so that JAX can update them in place
+        # Allow JAX to reuse the memory of observation arrays to update them in place
         return observations.at[pos].set(obs), next_observations.at[pos].set(next_obs)
-
-    def sample(self, batch_size: int, env: VecNormalize | None = None) -> GpuReplayBufferSamples:  # type: ignore[override]
-        """
-        Sample elements from the replay buffer.
-
-        :param batch_size: Number of elements to sample
-        :param env: Associated VecNormalize environment
-            to normalize the observations/rewards when sampling
-        :return: Replay buffer samples
-        """
-        upper_bound = self.buffer_size if self.full else self.pos
-        if upper_bound == 0:
-            raise RuntimeError("GpuReplayBuffer.sample() called before any transition was added")
-        if int(batch_size) < 1:
-            raise ValueError("batch_size must be >= 1")
-        return super(ReplayBuffer, self).sample(batch_size=batch_size, env=env)
 
     def _get_samples(  # type: ignore[override]
         self, batch_inds: np.ndarray, env: VecNormalize | None = None
@@ -314,8 +288,8 @@ class GpuReplayBuffer(ReplayBuffer):
         self.__dict__.update(state)
         # Restore observations on the JAX device
         self.device = jax.devices(self._backend)[0]
-        self.observations = jax.device_put(np.asarray(self.observations, dtype=np.float32), self.device)
-        self.next_observations = jax.device_put(np.asarray(self.next_observations, dtype=np.float32), self.device)
+        self.observations = jax.device_put(np.asarray(self.observations), self.device)
+        self.next_observations = jax.device_put(np.asarray(self.next_observations), self.device)
         # Clear normalization caches so they are rebuilt when sampling
         self._norm_cache_key = None
         self._norm_mean = None

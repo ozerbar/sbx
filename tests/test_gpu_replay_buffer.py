@@ -106,7 +106,7 @@ def test_replay_buffer(n_envs, n_steps):
 
 def test_replay_buffer_reset():
     replay_buffer = make_buffer()
-    with pytest.raises(RuntimeError, match="before any transition"):
+    with pytest.raises(ValueError):
         replay_buffer.sample(16)
 
     fill_buffer(replay_buffer, 10)
@@ -115,7 +115,7 @@ def test_replay_buffer_reset():
     assert replay_buffer.pos == 0
     assert not replay_buffer.full
     assert replay_buffer.size() == 0
-    with pytest.raises(RuntimeError, match="before any transition"):
+    with pytest.raises(ValueError):
         replay_buffer.sample(16)
 
     fill_buffer(replay_buffer, 1)
@@ -284,17 +284,66 @@ def test_replay_buffer_optimize_memory_usage():
 
 
 @pytest.mark.parametrize(
-    "observation_space",
+    ("observation_space", "expected_error"),
     [
-        spaces.Box(-1, 1, shape=(3,), dtype=np.float64),
-        spaces.Box(-1, 1, shape=(2, 3), dtype=np.float32),
-        spaces.Dict(dict(obs=spaces.Box(-1, 1, shape=(3,), dtype=np.float32))),
+        (spaces.Dict(dict(obs=spaces.Box(-1, 1, shape=(3,)))), TypeError),
+        (spaces.Tuple((spaces.Box(-1, 1, shape=(3,)),)), NotImplementedError),
     ],
 )
-def test_replay_buffer_observation_space(observation_space):
+def test_replay_buffer_observation_space(observation_space, expected_error):
     action_space = spaces.Box(-1, 1, shape=(1,), dtype=np.float32)
-    with pytest.raises(TypeError, match="GpuReplayBuffer requires"):
+    with pytest.raises(expected_error):
         GpuReplayBuffer(32, observation_space, action_space)
+
+
+@pytest.mark.parametrize(
+    "action_space",
+    [
+        spaces.Tuple((spaces.Box(-1, 1, shape=(1,)),)),
+        spaces.Dict(dict(action=spaces.Box(-1, 1, shape=(1,)))),
+    ],
+)
+def test_replay_buffer_action_space(action_space):
+    observation_space = spaces.Box(-1, 1, shape=(3,), dtype=np.float32)
+    with pytest.raises(NotImplementedError, match="action space is not supported"):
+        GpuReplayBuffer(32, observation_space, action_space)
+
+
+def test_replay_buffer_discrete_spaces():
+    observation_space = spaces.Discrete(4)
+    action_space = spaces.Discrete(3)
+    replay_buffer = GpuReplayBuffer(16, observation_space, action_space)
+
+    obs = np.array([2])
+    replay_buffer.add(obs, obs, np.array([1]), np.ones(1), np.zeros(1), [{}])
+    data = replay_buffer.sample(4)
+    np.testing.assert_array_equal(np.asarray(data.observations), 2)
+    np.testing.assert_array_equal(data.actions, 1)
+
+
+def test_replay_buffer_n_dim_observations():
+    observation_space = spaces.Box(0, 255, shape=(4, 4, 3), dtype=np.uint8)
+    action_space = spaces.Box(-1, 1, shape=(1,), dtype=np.float32)
+    replay_buffer = GpuReplayBuffer(32, observation_space, action_space, n_envs=2)
+
+    assert replay_buffer.observations.shape == (16, 2, 4, 4, 3)
+    assert replay_buffer.observations.dtype == np.uint8
+
+    obs = np.zeros((2, 4, 4, 3), dtype=np.uint8)
+    obs[..., 0] = 1
+    replay_buffer.add(
+        obs,
+        obs + 1,
+        np.zeros((2, 1), dtype=np.float32),
+        np.ones(2, dtype=np.float32),
+        np.zeros(2, dtype=np.float32),
+        [{}, {}],
+    )
+
+    data = replay_buffer.sample(8)
+    assert data.observations.shape == (8, 4, 4, 3)
+    assert data.observations.dtype == np.uint8
+    np.testing.assert_array_equal(np.asarray(data.next_observations) - np.asarray(data.observations), 1)
 
 
 def test_sac_n_steps():
